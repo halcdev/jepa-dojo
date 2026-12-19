@@ -44,6 +44,7 @@ from . import tasks as T
 
 SEEDS = {"dev": 12345, "test": 20261201}
 N_TASKS = 500
+PRECISIONS = (5, 1)  # optional exercise, in table pixels and degrees
 # sha256 prefixes of the full 500-task sets: a changed task generator shows up as a different digest.
 DIGESTS = {"dev": "a59d7b7b2901", "test": "3ccbb0b6d3c8"}
 
@@ -144,7 +145,10 @@ class PolicyProcess:
 # ---------------------------------------------------------------- the run
 
 def run(policy_module, split="dev", n=N_TASKS, device=None, step_timeout=60.0, budget_s=4 * 3600.0,
-        time_limit=T.TIME_LIMIT, size=224, policy_arg=None, sim_backend="warp", seed=None):
+        time_limit=T.TIME_LIMIT, size=224, policy_arg=None, sim_backend="warp", seed=None, *, precision=None):
+    """Run the benchmark, or a separate precision exercise with a tighter stopping rule."""
+    if precision is not None and (type(precision) is not int or precision not in PRECISIONS):
+        raise ValueError(f"precision must be one of {PRECISIONS} or None")
     from .render import Renderer
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     tasks, digest = task_set(split, n, seed)
@@ -156,7 +160,11 @@ def run(policy_module, split="dev", n=N_TASKS, device=None, step_timeout=60.0, b
     pos = tasks["start_pusher"].to(device)
     vel = torch.zeros_like(pos)
     pose = tasks["start_block"].to(device)
-    judge = T.Judge(tasks["goal_block"].to(device))
+    # Only the selected rule can stop a task. A standard hold must not mask later actions
+    # in a precision run.
+    goal = tasks["goal_block"].to(device)
+    judge = (T.Judge(goal) if precision is None else
+             T.Judge(goal, pos_tol=precision, angle_tol=math.radians(precision)))
     policy = PolicyProcess(policy_module, n, device, size, policy_arg)
     stopped_by, bad_actions = None, 0
     t0 = time.perf_counter()
@@ -187,6 +195,9 @@ def run(policy_module, split="dev", n=N_TASKS, device=None, step_timeout=60.0, b
     r = summarize(tasks, judge, split if seed is None else f"seed {seed}", digest, n, time_limit, stopped_by,
                   time.perf_counter() - t0)
     r.update(privileged=policy.flags, nonfinite_actions=bad_actions, sim=sim.kernel if sim_backend == "torch" else f"warp-{sim.kernel}")
+    if precision is not None:
+        return {"exercise": "precision", "official": False, "position_px": precision, "angle_deg": precision,
+                "hold_steps": judge.hold, "result": r}
     return r
 
 
@@ -233,18 +244,23 @@ def main():
     ap.add_argument("--budget-s", type=float, default=4 * 3600.0)
     ap.add_argument("--trained-on", default="", help='what the method learned from, e.g. "play 400k"')
     ap.add_argument("--note", default="")
-    ap.add_argument("--out", default="", help="append the result as one JSON line to this file")
+    ap.add_argument("--precision", type=int, choices=PRECISIONS,
+                    help="unofficial exercise: require this many table pixels and degrees for 10 consecutive steps")
+    ap.add_argument("--out", default="", help="append one JSON line (precision exercises require a new file)")
     a = ap.parse_args()
+    if a.precision is not None and a.out and os.path.exists(a.out):
+        ap.error("--precision requires a new --out file to keep exercise results separate")
     r = run(a.policy, a.split, a.tasks, a.device, a.step_timeout, a.budget_s, policy_arg=a.policy_arg,
-            sim_backend=a.sim, seed=a.seed)
+            sim_backend=a.sim, seed=a.seed, precision=a.precision)
     r = {"policy": a.policy, "policy_arg": a.policy_arg, "trained_on": a.trained_on, "note": a.note,
          "jepa_dojo": _version(), "when": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **r}
     print(json.dumps(r, indent=1), flush=True)
-    if r["privileged"]:
-        print(f"warning: the method imported the benchmark's internals: {r['privileged']}", file=sys.stderr)
+    result = r if a.precision is None else r["result"]
+    if result["privileged"]:
+        print(f"warning: the method imported the benchmark's internals: {result['privileged']}", file=sys.stderr)
     if a.out:
         os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-        with open(a.out, "a") as f:
+        with open(a.out, "a" if a.precision is None else "x") as f:
             f.write(json.dumps(r) + "\n")
 
 

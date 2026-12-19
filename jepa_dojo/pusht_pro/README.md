@@ -68,6 +68,39 @@ All 500 tasks run as one batch. The policy runs in its own process and gets only
 
 `--tasks 50` gives a quick look, but report numbers on the full set. `--sim torch` swaps in the slow PyTorch physics for debugging, but report numbers from the default Warp physics.
 
+### Optional exercise — precision holds
+
+How accurately can the policy place the T and hold its angle? Run the same policy on the same tasks
+with a tighter stopping rule. The ordinary grade uses 20 table pixels and 20°. For this unofficial
+exercise, `--precision 5` requires 5 px and 5°, and `--precision 1` requires 1 px and 1°.
+
+```bash
+python -m jepa_dojo.pusht_pro.grade --policy mylab.policy --policy-arg ckpt.pt --split dev
+python -m jepa_dojo.pusht_pro.grade --policy mylab.policy --policy-arg ckpt.pt --split dev --precision 5 --out dev-5.jsonl
+python -m jepa_dojo.pusht_pro.grade --policy mylab.policy --policy-arg ckpt.pt --split dev --precision 1 --out dev-1.jsonl
+```
+
+Each command starts a fresh run. The grader checks the distance between the two centres of mass on
+the 512 × 512 table and the shortest angle difference. Both must be within tolerance on the same
+10 consecutive steps. A miss resets the count. The policy keeps acting until the selected hold
+completes or the usual limits apply. Scoring a recording that ended on an ordinary hold would miss
+any later corrections. A policy that stops itself at the ordinary tolerance may need finer control.
+
+Exercise records have `"exercise": "precision"`, `"official": false`, `position_px`, `angle_deg` and
+`hold_steps`. Read `result.solved` and `result.steps_to_solve_median` (successful tasks only).
+Each exercise needs a new `--out` file. Omitting `--precision` keeps the standard grade and its
+usual JSON format.
+
+Compare results with the same task digest, training data and planning budget. Report any changes
+to the policy, including its own stopping rule, separately from runs with a frozen policy.
+
+For a CPU check without a trained model, the first command below should give zero successes.
+
+```bash
+python -m jepa_dojo.pusht_pro.grade --policy jepa_dojo.pusht_pro.policies.do_nothing --device cpu --tasks 2 --precision 5
+python -m pytest jepa_dojo/pusht_pro/tests/test_precision.py -q
+```
+
 ## Training data
 
 ```bash
